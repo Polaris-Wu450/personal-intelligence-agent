@@ -6,9 +6,20 @@ Built to solve a real problem: spending 45+ minutes each day manually checking L
 
 ## What It Does
 
-- **10am daily**: Pulls job postings from tracked GitHub repos, stock news for your watchlist, and AI industry RSS feeds → indexes into a vector store → generates a personalized briefing via Claude API → sends to Gmail
+- **10am daily**: Pulls job postings from tracked GitHub repos, stock news for your watchlist, and AI industry RSS feeds → indexes into a vector store → validates outputs for factual accuracy → generates a personalized briefing via Claude API → sends to Gmail
 - **4pm daily**: Re-runs job postings collection and sends a second email with new listings only
 - **Persistent memory**: Remembers your preferences across sessions (e.g. "ignore gaming stocks", "prioritize ML roles")
+- **Conversational interface**: Ask follow-up questions about any briefing; retains last 8 exchanges as context so you never lose the thread mid-conversation
+
+## Core Design Principles
+
+Three problems this system is explicitly built to solve:
+
+**1. Hallucination control** — LLMs confidently fabricate facts. Every generated claim goes through three-layer validation: numeric fact-check against raw source data, LLM-as-Judge cross-verification, and per-claim source attribution. Output quality is tracked against a Golden Dataset to maintain 90%+ Precision on factual content.
+
+**2. Context loss in conversation** — LLMs are stateless by default. The conversational interface retains the last 8 exchanges and sends them with every request, so follow-up questions like "tell me more about that OpenAI update" actually work. All outputs are enforced as structured JSON with Pydantic schema validation and auto-retry on parse failure.
+
+**3. Reliability at scale** — Simple queries (single topic) route direct to generation. Complex queries (cross-topic, e.g. "how does today's Fed news affect AI hiring?") fan out to parallel sub-agents (jobs / markets / AI news) with conflict-resolution merge. Low-confidence outputs automatically re-route to fallback retrieval before delivery.
 
 ## Architecture
 
@@ -17,6 +28,14 @@ EventBridge Scheduler
     ├── 10am → Full Pipeline
     │         ├── [parallel] StockCollector + RSSCollector + JobCollector
     │         ├── RAGIndexer → Chroma vector store
+    │         ├── HallucinationDetector
+    │         │         ├── Layer 1: Numeric fact-check vs source data
+    │         │         ├── Layer 2: LLM-as-Judge cross-verification
+    │         │         └── Layer 3: Per-claim source attribution
+    │         ├── ComplexityRouter
+    │         │         ├── Simple query → direct generation
+    │         │         └── Complex query → parallel sub-agents → merge
+    │         ├── FallbackRetriever (low-confidence outputs)
     │         ├── MemoryRetriever (user preferences)
     │         ├── BriefingGenerator (Claude API streaming)
     │         └── GmailDelivery
@@ -35,6 +54,7 @@ EventBridge Scheduler
 | LLM | Claude API (Anthropic) |
 | Vector store | Chroma |
 | Embeddings | sentence-transformers |
+| Output validation | Pydantic |
 | Data sources | yfinance, feedparser, GitHub API |
 | Deployment | AWS Lambda |
 | Scheduling | AWS EventBridge |
@@ -60,8 +80,13 @@ personal-intelligence-agent/
 │   ├── rag/
 │   │   ├── indexer.py
 │   │   └── retriever.py
+│   ├── validation/
+│   │   ├── hallucination_detector.py
+│   │   ├── fact_checker.py
+│   │   └── golden_dataset/
 │   ├── agent/
 │   │   ├── graph.py          # LangGraph definition
+│   │   ├── router.py         # Complexity routing logic
 │   │   └── memory.py
 │   ├── delivery/
 │   │   └── gmail.py
